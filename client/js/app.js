@@ -1,5 +1,5 @@
-import { PLATES, CARD_BY_ID, FIELDS } from '../../shared/cards.js';
-import { newGame, applyAction, canPlay, publicView, clone, uid } from '../../shared/engine.js';
+import { PLATES, CARD_BY_ID, FIELDS } from './shared/cards.js';
+import { newGame, applyAction, canPlay, publicView, clone, uid } from './shared/engine.js';
 
 const $ = (s) => document.querySelector(s);
 const TURN_SECONDS = 45;
