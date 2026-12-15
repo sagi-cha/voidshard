@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VOIDSHARD — Arena Duel</title>
+<meta name="description" content="A 1v1 PvP deck duel. Pick a plate, connect by room code, play.">
+<link rel="stylesheet" href="css/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230b0d1b'/%3E%3Cpolygon points='16,4 18,13 27,12 19,18 22,27 16,21 10,27 13,18 5,12 14,13' fill='%23ffe294'/%3E%3C/svg%3E">
+</head>
+<body>
+
+<!-- Shared SVG defs -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="purpleGem" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#f0c4ff"/><stop offset="48%" stop-color="#9e4df0"/><stop offset="100%" stop-color="#4e1a8a"/></linearGradient>
+    <linearGradient id="blueGem" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#b8f7ff"/><stop offset="48%" stop-color="#2bb4f6"/><stop offset="100%" stop-color="#115187"/></linearGradient>
+    <linearGradient id="emptyGem" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#434b70"/><stop offset="100%" stop-color="#1f233b"/></linearGradient>
+    <g id="gem-purple"><polygon points="10,1 18,7 15,17 5,17 2,7" fill="url(#purpleGem)" stroke="#ebcbff" stroke-width="1"/><polygon points="10,1 18,7 10,9 2,7" fill="rgba(255,255,255,0.32)"/><polygon points="10,9 18,7 15,17 10,17" fill="rgba(20,0,50,0.22)"/></g>
+    <g id="gem-blue"><polygon points="10,1 18,7 15,17 5,17 2,7" fill="url(#blueGem)" stroke="#ccf9ff" stroke-width="1"/><polygon points="10,1 18,7 10,9 2,7" fill="rgba(255,255,255,0.38)"/><polygon points="10,9 18,7 15,17 10,17" fill="rgba(0,30,70,0.2)"/></g>
+    <g id="gem-empty"><polygon points="10,1 18,7 15,17 5,17 2,7" fill="url(#emptyGem)" stroke="#555e87" stroke-width="1"/><polygon points="10,1 18,7 10,9 2,7" fill="rgba(255,255,255,0.08)"/></g>
+    <linearGradient id="heartGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ff6b6e"/><stop offset="100%" stop-color="#b81f26"/></linearGradient>
+    <g id="heart-icon"><path d="M13 22.5s-8.5-5.3-10.8-10.2C.4 8.3 3 4 7.2 4c2.4 0 4.4 1.3 5.8 3.2C14.4 5.3 16.4 4 18.8 4 23 4 25.6 8.3 23.8 12.3 21.5 17.2 13 22.5 13 22.5z" fill="url(#heartGrad)" stroke="#ffc4c6" stroke-width="1.2"/></g>
+    <g id="sword-mini"><path d="M12.2 1.8l1 1-7.4 7.4 1.4 1.4-1.1 1.1-1.7-1.7-2 2-1.1-1.1 2-2-1.7-1.7 1.1-1.1 1.4 1.4 7.4-7.4z" fill="#f0f5ff"/></g>
+    <linearGradient id="shieldBg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#363f5c"/><stop offset="100%" stop-color="#1d2236"/></linearGradient>
+  </defs>
+</svg>
+
+<!-- ============ LOBBY ============ -->
+<section id="lobby">
+  <div class="lobbyInner">
+    <div class="kicker">Voidshard · Arena Duel</div>
+    <h1>Pick your plate.<br><em>Share the code.</em><br>Duel.</h1>
+    <p class="lobbySub">1v1 PvP deck duel. Each plate has a fixed 15-card deck. Online rooms run peer-to-peer in the browser. No accounts.</p>
+    <div class="platePick" id="platePick" role="radiogroup" aria-label="Choose your plate"></div>
+    <div class="lobbyGrid">
+      <div class="lobbyCard">
+        <h2>Create room</h2>
+        <p>Generates a room code. Send it to your opponent.</p>
+        <label class="fld">Your name<input id="hostName" type="text" maxlength="20" placeholder="Duellist" autocomplete="off"></label>
+        <button class="bigBtn" id="btnCreate" type="button">Create room</button>
+        <div class="roomOut" id="roomOut" hidden>
+          <div class="roomCodeLab">Room code</div>
+          <div class="roomCodeRow"><code id="roomCode">—</code><button class="smallBtn" id="btnCopyCode" type="button">Copy link</button></div>
+          <div class="roomStatus" id="hostStatus">Waiting for opponent…</div>
+        </div>
+      </div>
+      <div class="lobbyCard">
+        <h2>Join room</h2>
+        <p>Paste a room code or a full invite link.</p>
+        <label class="fld">Your name<input id="guestName" type="text" maxlength="20" placeholder="Duellist" autocomplete="off"></label>
+        <label class="fld">Room code<input id="joinCode" type="text" maxlength="80" placeholder="e.g. K7P2 or full link" autocomplete="off"></label>
+        <button class="bigBtn ghost" id="btnJoin" type="button">Join room</button>
+        <div class="roomStatus" id="joinStatus"></div>
+      </div>
+    </div>
+    <div class="lobbyCard hotseatCard">
+      <h2>Same device</h2>
+      <p>Two players, one screen. Pass the device after each turn. Useful for testing anywhere.</p>
+      <button class="bigBtn ghost" id="btnHotseat" type="button">Hotseat duel</button>
+      <div class="roomStatus" id="hotseatStatus">Uses the plates selected above for both sides. First player rolls a die.</div>
+    </div>
+    <p class="finePrint">Online play uses the free PeerJS Cloud broker for the handshake only. Game data flows directly between browsers over WebRTC. If you are behind a symmetric NAT the connection may fail; try another network.</p>
+  </div>
+</section>
+
+<!-- ============ DUEL ============ -->
+<section id="duel" hidden>
+  <div class="viewport">
+    <div class="stage" id="stage">
+      <header class="top-bar">
+        <svg class="hud-bezel-svg" viewBox="0 0 1600 146" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="topPanelFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#191b33"/><stop offset="100%" stop-color="#14162b"/></linearGradient>
+            <linearGradient id="goldStrokeTop" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#9e7b36"/><stop offset="18%" stop-color="#d8b460"/><stop offset="50%" stop-color="#f0cd78"/><stop offset="82%" stop-color="#d8b460"/><stop offset="100%" stop-color="#9e7b36"/></linearGradient>
+          </defs>
+          <path d="M24,132 L1576,132 L1570,140 L30,140 Z" fill="rgba(10, 12, 24, 0.85)"/>
+          <line x1="28" y1="140" x2="1572" y2="140" stroke="rgba(196, 158, 78, 0.38)" stroke-width="1.4"/>
+          <path d="M5,4 L1595,4 L1595,112 L1582,112 L1568,128 L32,128 L18,112 L5,112 Z" fill="url(#topPanelFill)" stroke="url(#goldStrokeTop)" stroke-width="2.2" stroke-linejoin="round"/>
+        </svg>
+        <div class="player-hud" id="foeHud">
+          <div class="avatar-placeholder"><div class="avatar-placeholder-inner opp"><div class="avatar-placeholder-ring"></div>
+            <svg width="46" height="46" viewBox="0 0 48 48" fill="none" aria-hidden="true"><circle cx="24" cy="17" r="8" fill="rgba(225,160,168,0.24)" stroke="rgba(255,190,195,0.45)" stroke-width="1.8"/><path d="M9 40c1.8-7.5 7.5-11 15-11s13.2 3.5 15 11" fill="rgba(225,160,168,0.18)" stroke="rgba(255,190,195,0.45)" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </div></div>
+          <div class="hud-stats">
+            <div class="char-name" id="foeName">OPPONENT</div>
+            <div class="hp-row"><svg class="hp-heart-badge" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><use href="#heart-icon"/></svg>
+              <div class="hp-track" id="foeHpTrack"><div class="hp-fill" id="foeHpFill"></div><span class="hp-text" id="foeHpText">30 <small>/ 30 HP</small></span></div>
+            </div>
+            <div class="mana-row" id="foeMana"></div>
+            <div class="statuses" id="foeStatus" hidden></div>
+          </div>
+          <div class="def-shield def-shield--foe" id="foeShield" hidden title="Total Block wards on the table"><svg class="shield-bg" viewBox="0 0 66 76" aria-hidden="true"><path d="M33,3 L60,13 L60,35 C60,54 47,66 33,73 C19,66 6,54 6,35 L6,13 Z" fill="url(#shieldBg)" stroke="#92a0c7" stroke-width="2.6"/><path d="M33,8 L55,16.5 L55,35 C55,50.5 44,61 33,67 C22,61 11,50.5 11,35 L11,16.5 Z" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/></svg><div class="def-content"><div class="def-num" id="foeWardNum">0</div><div class="def-txt">WARD</div></div></div>
+        </div>
+        <div class="turn-panel">
+          <svg width="34" height="40" viewBox="0 0 28 34" fill="none" aria-hidden="true"><path d="M4 3h20M4 31h20" stroke="#e2bc67" stroke-width="2.6" stroke-linecap="round"/><path d="M6.5 3v5.5c0 4.2 5 6.8 7.5 8.5-2.5 1.7-7.5 4.3-7.5 8.5V31h15v-5.5c0-4.2-5-6.8-7.5-8.5 2.5-1.7 7.5-4.3 7.5-8.5V3h-15z" stroke="#e2bc67" stroke-width="1.8" fill="rgba(226,188,103,0.14)"/><path d="M9.5 7.5h9c0 2.6-2.5 4.8-4.5 5.8-2-1-4.5-3.2-4.5-5.8z" fill="#f6cf73"/><path d="M9.5 28.5h9c0-2.6-2.5-4.3-4.5-5.5-2 1.2-4.5 2.9-4.5 5.5z" fill="#f6cf73"/></svg>
+          <div><div class="turn-main" id="turnMain">TURN 1</div><div class="turn-sub" id="turnSub">YOUR TURN</div></div>
+        </div>
+        <div class="top-right">
+          <div class="opp-hand"><div class="opp-cards" id="oppCards"></div><div class="opp-hand-text" id="oppHandText">OPPONENT HAND: 5 CARDS</div></div>
+          <div class="v-divider"></div>
+          <div class="sys-btns">
+            <button class="sys-btn" type="button" id="btnRulesHud" title="How to play" aria-label="How to play"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M9 9a3 3 0 1 1 4.6 2.3c-.9.5-1.6 1-1.6 2.7"/><circle cx="12" cy="18" r="0.6" fill="currentColor"/></svg></button>
+            <button class="sys-btn" type="button" id="btnLeaveHud" title="Leave duel" aria-label="Leave duel"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg></button>
+          </div>
+        </div>
+      </header>
+
+      <main class="arena">
+        <svg class="playmat-svg" viewBox="0 0 1450 560" aria-hidden="true">
+          <defs>
+            <linearGradient id="matSurface" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1e223d"/><stop offset="48%" stop-color="#282c50"/><stop offset="100%" stop-color="#1d213b"/></linearGradient>
+            <radialGradient id="matSpotlight" cx="50%" cy="50%" r="48%"><stop offset="0%" stop-color="rgba(128,118,198,0.24)"/><stop offset="100%" stop-color="rgba(29,33,60,0)"/></radialGradient>
+            <linearGradient id="matRim" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#2e335c"/><stop offset="100%" stop-color="#15182d"/></linearGradient>
+            <radialGradient id="matVignette" cx="50%" cy="46%" r="62%"><stop offset="0%" stop-color="rgba(10,12,28,0)"/><stop offset="78%" stop-color="rgba(10,12,28,0)"/><stop offset="100%" stop-color="rgba(8,9,22,0.55)"/></radialGradient>
+          </defs>
+          <path d="M22,506 L22,522 Q22,542 44,542 L1406,542 Q1428,542 1428,522 L1428,506 Z" fill="url(#matRim)" stroke="#111325" stroke-width="2"/>
+          <path d="M126,24 Q130,8 150,8 L1300,8 Q1320,8 1324,24 L1426,502 Q1430,524 1404,524 L46,524 Q20,524 24,502 Z" fill="url(#matSurface)" stroke="#3e4570" stroke-width="2.5"/>
+          <path d="M126,24 Q130,8 150,8 L1300,8 Q1320,8 1324,24 L1426,502 Q1430,524 1404,524 L46,524 Q20,524 24,502 Z" fill="url(#matSpotlight)"/>
+          <path d="M126,24 Q130,8 150,8 L1300,8 Q1320,8 1324,24 L1426,502 Q1430,524 1404,524 L46,524 Q20,524 24,502 Z" fill="url(#matVignette)"/>
+          <path d="M 152,58 L 168,52 L 176,34 L 468,34 L 482,24 L 968,24 L 982,34 L 1274,34 L 1282,52 L 1298,58 L 1384,468 L 1368,476 L 1360,494 L 982,494 L 968,504 L 482,504 L 468,494 L 90,494 L 82,476 L 66,468 Z" fill="none" stroke="rgba(214,178,96,0.56)" stroke-width="1.8" stroke-linejoin="round"/>
+          <line x1="713" y1="40" x2="713" y2="490" stroke="rgba(214,178,96,0.10)" stroke-width="1.5" stroke-dasharray="7 10"/>
+          <g fill="none" stroke="rgba(218,182,98,0.68)" stroke-width="1.8" stroke-linecap="round"><path d="M144,94 Q188,80 198,34"/><path d="M1306,94 Q1262,80 1252,34"/><path d="M58,434 Q104,448 114,494"/><path d="M1392,434 Q1346,448 1336,494"/></g>
+          <g fill="none" stroke="rgba(218,182,98,0.26)" stroke-width="1.4"><circle cx="725" cy="270" r="150" stroke-dasharray="6 10"/><circle cx="725" cy="270" r="92" stroke-dasharray="4 9"/></g>
+        </svg>
+
+        <aside class="combat-log">
+          <div class="log-items" id="logItems"></div>
+        </aside>
+
+        <div class="table">
+          <div class="zone zone--foe"><span class="zone-label zone-label--foe" id="foeWardLabel">OPPONENT WARDS</span><div class="row" id="foeWards"></div></div>
+          <div class="field" id="field">
+            <div class="field__hint" id="fieldHint">YOUR TURN — THROW A CARD ONTO THE TABLE</div>
+            <div class="field-card" id="fieldCard" hidden><span class="field-tag">FIELD</span><div id="fieldArt"></div><div class="field-name" id="fieldName">—</div><div class="field-text" id="fieldText">—</div><div class="field-turns" id="fieldTurns">2</div></div>
+          </div>
+          <div class="zone zone--self"><span class="zone-label" id="selfWardLabel">YOUR WARDS</span><div class="row" id="selfWards"></div></div>
+        </div>
+
+        <aside class="right-controls">
+          <button class="end-turn-btn" id="btnEndTurn" type="button"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#291b04" stroke-width="2.8" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><polyline points="21 3 21 9 15 9"/></svg><span>END TURN</span></button>
+          <div class="timer-wrap" id="timerWrap" title="Turn timer (45s)"><svg width="24" height="26" viewBox="0 0 24 24" fill="none" stroke="#e2bc67" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.8 2"/><path d="M9.5 2h5"/></svg><span id="timerText">45s</span></div>
+        </aside>
+      </main>
+
+      <footer class="bottom-bar">
+        <svg class="hud-bezel-svg" viewBox="0 0 1600 152" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="botPanelFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#191c34"/><stop offset="100%" stop-color="#111324"/></linearGradient><linearGradient id="goldStrokeBot" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#9e7b36"/><stop offset="18%" stop-color="#d8b460"/><stop offset="50%" stop-color="#f0cd78"/><stop offset="82%" stop-color="#d8b460"/><stop offset="100%" stop-color="#9e7b36"/></linearGradient></defs>
+          <path d="M30,8 L1570,8 L1576,16 L24,16 Z" fill="rgba(10,12,24,0.85)"/><line x1="28" y1="8" x2="1572" y2="8" stroke="rgba(196,158,78,0.35)" stroke-width="1.4"/><path d="M5,34 L18,34 L32,18 L1568,18 L1582,34 L1595,34 L1595,148 L5,148 Z" fill="url(#botPanelFill)" stroke="url(#goldStrokeBot)" stroke-width="2.2" stroke-linejoin="round"/>
+        </svg>
+        <div class="player-left-group">
+          <div class="player-hud" id="selfHud">
+            <div class="avatar-placeholder"><div class="avatar-placeholder-inner ally"><div class="avatar-placeholder-ring"></div>
+              <svg width="46" height="46" viewBox="0 0 48 48" fill="none" aria-hidden="true"><circle cx="24" cy="17" r="8" fill="rgba(145,210,255,0.24)" stroke="rgba(180,230,255,0.45)" stroke-width="1.8"/><path d="M9 40c1.8-7.5 7.5-11 15-11s13.2 3.5 15 11" fill="rgba(145,210,255,0.18)" stroke="rgba(180,230,255,0.45)" stroke-width="1.8" stroke-linecap="round"/></svg>
+            </div></div>
+            <div class="hud-stats">
+              <div class="char-name" id="selfName">YOU</div>
+              <div class="hp-row"><svg class="hp-heart-badge" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><use href="#heart-icon"/></svg>
+                <div class="hp-track" id="selfHpTrack"><div class="hp-fill" id="selfHpFill"></div><span class="hp-text" id="selfHpText">30 <small>/ 30 HP</small></span></div>
+              </div>
+              <div class="mana-row" id="selfMana"></div>
+              <div class="statuses" id="selfStatus" hidden></div>
+            </div>
+          </div>
+          <div class="def-shield" id="selfShield" hidden title="Total Block wards on the table"><svg class="shield-bg" viewBox="0 0 66 76" aria-hidden="true"><path d="M33,3 L60,13 L60,35 C60,54 47,66 33,73 C19,66 6,54 6,35 L6,13 Z" fill="url(#shieldBg)" stroke="#92a0c7" stroke-width="2.6"/><path d="M33,8 L55,16.5 L55,35 C55,50.5 44,61 33,67 C22,61 11,50.5 11,35 L11,16.5 Z" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/></svg><div class="def-content"><div class="def-num" id="selfWardNum">0</div><div class="def-txt">WARD</div></div></div>
+        </div>
+        <div class="player-hand" id="playerHand" aria-label="Your hand"></div>
+        <div class="bottom-right">
+          <div class="pile" title="Your draw pile"><svg width="44" height="54" viewBox="0 0 44 54" fill="none" aria-hidden="true"><rect x="9" y="3" width="28" height="40" rx="4" stroke="#6f7aa3" stroke-width="1.8" fill="#1a1e36"/><rect x="5" y="8" width="28" height="40" rx="4" stroke="#a6b2db" stroke-width="2" fill="#232848"/></svg><span class="pile-label" id="deckLabel">DECK: 5</span></div>
+          <div class="pile" title="Your discard (Ashes)"><svg width="40" height="54" viewBox="0 0 40 54" fill="none" aria-hidden="true"><rect x="4" y="6" width="32" height="42" rx="4" stroke="#a6b2db" stroke-width="2" fill="#202542"/><circle cx="20" cy="24" r="7.5" fill="#a6b2db"/><circle cx="17.5" cy="24" r="1.7" fill="#202542"/><circle cx="22.5" cy="24" r="1.7" fill="#202542"/></svg><span class="pile-label" id="discardLabel">ASHES: 0</span></div>
+        </div>
+      </footer>
+
+      <div class="fly-layer" id="flyLayer" aria-hidden="true"></div>
+      <div class="fx" id="fx" aria-hidden="true"><div class="flash" id="flash"></div></div>
+    </div>
+  </div>
+
+  <div class="underRow">
+    <button class="smallBtn" id="btnRules" type="button">How to play</button>
+    <span class="lastEvent" id="lastEvent"></span>
+    <span class="roomTag" id="roomTag"></span>
+  </div>
+  <div class="rulesBox" id="rulesBox" hidden>
+    <p><b>Goal.</b> Reduce the enemy to 0 HP. You start with 30 HP, 3 Energy, 5 cards. Each turn: Burn ticks, Block wards expire, Debt and Stored Energy apply, Energy refills to 3 minus Debt plus Stored, then you draw 5.</p>
+    <p><b>Wards.</b> Defense cards stay on the table as ward cards. They soak damage oldest-first and show cracks as they weaken. Block still expires at the start of your next turn.</p>
+    <p><b>Resonance.</b> Your second card of the same type (Attack, Defense, Special) in one turn gets +3 damage, +4 Block, or draw 1. Once per type per turn.</p>
+    <p><b>Status.</b> Burn ignores Block and ticks at your turn start, then drops by 1. Vulnerable takes 50% more attack damage. Weak deals 25% less.</p>
+    <p><b>Collapse.</b> From round 11, the player to move loses increasing HP at turn start. <span class="kbd">Space</span> ends turn. Click a card to throw it.</p>
+  </div>
+</section>
+
+<!-- Prompt overlay -->
+<div class="overlay" id="promptOverlay" hidden>
+  <div class="overlay__card">
+    <h2 id="promptTitle">Choose</h2>
+    <p id="promptBody">—</p>
+    <div class="promptBtns" id="promptBtns"></div>
+    <div class="promptCards" id="promptCards"></div>
+  </div>
+</div>
+
+<!-- End overlay -->
+<div class="overlay" id="endOverlay" hidden>
+  <div class="overlay__card">
+    <h2 id="endTitle">Victory</h2>
+    <p id="endReason"></p>
+    <div class="endBtns">
+      <button class="overlay__btn" id="btnRematch" type="button">Rematch</button>
+      <button class="overlay__btn ghost" id="btnLeave" type="button">Leave room</button>
+    </div>
+    <div class="roomStatus" id="rematchStatus"></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
