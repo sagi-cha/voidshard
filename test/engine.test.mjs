@@ -125,6 +125,99 @@ test('publicView hides opponent hand ids', () => {
   assert.ok(v.players.A.hand.every(c => c.id !== 'hidden'));
 });
 
+test('wards soak damage oldest-first with events', () => {
+  let st = newGame({ plateA: 'cinder', plateB: 'tide', firstPlayer: 'A', seed: 31 });
+  st.players.B.wards = [
+    { uid: 'w1', id: 'aegis-plate', hp: 9, max: 9 },
+    { uid: 'w2', id: 'mirror-shard', hp: 6, max: 6 },
+  ];
+  st.players.B.block = 15;
+  st.players.A.hand = [{ uid: 'c9401', id: 'glass-coffin' }];
+  st.players.A.energy = 3;
+  const r = applyAction(st, { type: 'play', player: 'A', cardUid: 'c9401' });
+  st = r.state;
+  assert.equal(st.players.B.block, 4);
+  assert.equal(st.players.B.wards.length, 1);
+  assert.equal(st.players.B.wards[0].uid, 'w2');
+  assert.equal(st.players.B.wards[0].hp, 4);
+  assert.ok(r.events.some(e => e.type === 'wardBroken' && e.wardUid === 'w1'));
+  assert.ok(r.events.some(e => e.type === 'damage' && e.hpDmg === 0 && e.absorbed === 11));
+  // Broken ward card returns to its owner's discard pile.
+  assert.ok(st.players.B.discard.some(c => c.uid === 'w1'));
+});
+
+test('playing a defense card creates a ward token with events', () => {
+  let st = newGame({ plateA: 'cinder', plateB: 'void', firstPlayer: 'A', seed: 37 });
+  st.players.A.hand = [{ uid: 'c9411', id: 'ember-coat' }];
+  st.players.A.energy = 3;
+  const r = applyAction(st, { type: 'play', player: 'A', cardUid: 'c9411' });
+  st = r.state;
+  assert.equal(st.players.A.block, 8);
+  assert.equal(st.players.A.wards.length, 1);
+  assert.equal(st.players.A.wards[0].hp, 8);
+  assert.ok(r.events.some(e => e.type === 'wardAdded' && e.amount === 8 && e.sourceCardId === 'ember-coat'));
+  assert.ok(st.players.B.burn >= 1);
+});
+
+test('wards expire at owner turn start with event', () => {
+  let st = newGame({ plateA: 'cinder', plateB: 'void', firstPlayer: 'A', seed: 41 });
+  st.players.A.wards = [{ uid: 'w9', id: 'ember-coat', hp: 8, max: 8 }];
+  st.players.A.block = 8;
+  let r = applyAction(st, { type: 'endTurn', player: 'A' }); st = r.state;
+  assert.equal(st.players.A.wards.length, 1);
+  r = applyAction(st, { type: 'endTurn', player: 'B' }); st = r.state;
+  assert.equal(st.players.A.block, 0);
+  assert.equal(st.players.A.wards.length, 0);
+  assert.ok(r.events.some(e => e.type === 'wardsExpired' && e.player === 'A'));
+  assert.ok(st.players.A.discard.some(c => c.uid === 'w9'));
+});
+
+test('field card goes to field and returns to discard on expiry', () => {
+  let st = newGame({ plateA: 'cinder', plateB: 'void', firstPlayer: 'A', seed: 43 });
+  st.players.A.hand = [{ uid: 'c9421', id: 'ember-field' }];
+  st.players.A.energy = 3;
+  const r = applyAction(st, { type: 'play', player: 'A', cardUid: 'c9421' });
+  let s2 = r.state;
+  assert.ok(s2.field && s2.field.id === 'ember-veil');
+  assert.equal(s2.fieldCardInst.uid, 'c9421');
+  assert.ok(!s2.players.A.discard.some(c => c.uid === 'c9421'));
+  assert.ok(r.events.some(e => e.type === 'fieldPlayed'));
+  // Run enough turns for the 2-turn field to fade.
+  let guard = 0;
+  while (s2.field && guard++ < 8) {
+    s2 = applyAction(s2, { type: 'endTurn', player: s2.turn }).state;
+  }
+  assert.equal(s2.field, null);
+  assert.ok(s2.players.A.discard.some(c => c.uid === 'c9421'));
+});
+
+test('self prompt actor routing: drawDiscard resolves for actor', () => {
+  let st = newGame({ plateA: 'cinder', plateB: 'void', firstPlayer: 'A', seed: 47 });
+  st.players.A.hand = [{ uid: 'c9431', id: 'cinder-memory' }];
+  st.players.A.energy = 3;
+  let r = applyAction(st, { type: 'play', player: 'A', cardUid: 'c9431' });
+  st = r.state;
+  assert.ok(st.prompt && st.prompt.kind === 'discardOne' && st.prompt.actor === 'A');
+  const firstHand = st.players.A.hand[0];
+  r = applyAction(st, { type: 'discardOne', player: 'A', cardUid: firstHand.uid });
+  assert.equal(r.result.ok, true, JSON.stringify(r.result));
+  st = r.state;
+  assert.equal(st.prompt, null);
+});
+
+test('applyAction returns structured events without mutating prior state', () => {
+  const st0 = newGame({ plateA: 'cinder', plateB: 'void', firstPlayer: 'A', seed: 53 });
+  const before = JSON.stringify(st0);
+  st0.players.A.hand = [{ uid: 'c9441', id: 'twin-fang' }];
+  st0.players.A.energy = 3;
+  const snapshot = JSON.stringify(st0);
+  const r = applyAction(st0, { type: 'play', player: 'A', cardUid: 'c9441' });
+  assert.equal(JSON.stringify(st0), snapshot);
+  assert.ok(r.events.length >= 2);
+  r.state.log.push('probe');
+  assert.ok(!before.includes('probe'));
+});
+
 test('full random game terminates with a winner', () => {
   let st = newGame({ plateA: 'cinder', plateB: 'tide', firstPlayer: 'A', seed: 99 });
   let guard = 0;

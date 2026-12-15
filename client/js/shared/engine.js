@@ -1,6 +1,10 @@
 // Voidshard rules engine. Pure functions over a serializable state object.
 // applyAction(state, action) -> { state, events, result }
 // Host-authoritative: host runs engine, sends filtered views to guest.
+//
+// Block is materialized as ward cards ("wards" array per player). Each ward
+// is { uid, id, hp, max } and soaks damage oldest-first. player.block is kept
+// in sync as the total so older callers/tests still read correctly.
 
 import { CARD_BY_ID, DECKS, FIELDS } from './cards.js';
 
@@ -12,7 +16,7 @@ export function seedUidsFrom(state) {
   let max = 0;
   const scan = (arr) => arr && arr.forEach(x => { const m = /^c(\d+)$/.exec(x.uid || ''); if (m) max = Math.max(max, +m[1]); });
   for (const p of Object.values(state.players)) {
-    scan(p.hand); scan(p.drawPile); scan(p.discard); scan(p.echoQueue); scan(p.consumed);
+    scan(p.hand); scan(p.drawPile); scan(p.discard); scan(p.echoQueue); scan(p.consumed); scan(p.wards);
     if (p.trap) scan([p.trap]);
   }
   if (max + 1 > UID) UID = max + 1;
@@ -33,7 +37,7 @@ function mulberry(seed) {
 
 function freshPlayer(plate) {
   return {
-    plate, hp: 30, maxHp: 30, block: 0, burn: 0, weak: 0, vulnerable: 0,
+    plate, hp: 30, maxHp: 30, block: 0, wards: [], burn: 0, weak: 0, vulnerable: 0,
     debt: 0, stored: 0, energy: 3, energyMax: 3,
     wardStatus: false, mirror: 0, buffNextAttack: 0, hitLastTurn: false,
     trap: null, trapArmedTurn: null,
@@ -57,8 +61,8 @@ export function newGame({ plateA, plateB, firstPlayer = 'A', seed = 1 }) {
     players: { A: mk(plateA), B: mk(plateB) },
     turn: firstPlayer, firstPlayer, secondPlayer: second,
     round: 1, phase: 'playing', winner: null, winReason: null,
-    field: null, fieldTurnsLeft: 0, fieldOwner: null,
-    prompt: null, log: [], turnCount: 0,
+    field: null, fieldTurnsLeft: 0, fieldOwner: null, fieldCardInst: null,
+    prompt: null, log: [], events: [], turnCount: 0,
   };
   P(st, firstPlayer).wentFirst = true;
   drawCards(st, 'A', 5);
@@ -73,6 +77,54 @@ const other = (p) => p === 'A' ? 'B' : 'A';
 const P = (st, p) => st.players[p];
 const E = (st, p) => st.players[other(p)];
 function log(st, msg) { st.log.push(msg); }
+function emit(st, ev) { st.events.push(ev); }
+
+// ---------- wards (materialized Block) ----------
+export function syncBlock(p) { p.block = p.wards.reduce((s, w) => s + w.hp, 0); return p.block; }
+export function addBlock(st, who, n, sourceCardId = null) {
+  if (n <= 0) return 0;
+  const p = P(st, who);
+  const ward = { uid: uid(), id: sourceCardId, hp: n, max: n };
+  p.wards.push(ward);
+  syncBlock(p);
+  emit(st, { type: 'wardAdded', player: who, wardUid: ward.uid, sourceCardId, amount: n });
+  return n;
+}
+function reconcileBlock(p) {
+  if (!Array.isArray(p.wards)) p.wards = [];
+  const total = p.wards.reduce((s, w) => s + w.hp, 0);
+  if ((p.block || 0) > total) p.wards.push({ uid: uid(), id: null, hp: p.block - total, max: p.block - total });
+  syncBlock(p);
+}
+
+function damageWards(st, targetKey, amount) {
+  const t = P(st, targetKey);
+  reconcileBlock(t);
+  let remaining = amount;
+  const broken = [];
+  while (remaining > 0 && t.wards.length) {
+    const w = t.wards[0];
+    const take = Math.min(w.hp, remaining);
+    w.hp -= take; remaining -= take;
+    emit(st, { type: 'wardHit', player: targetKey, wardUid: w.uid, sourceCardId: w.id, amount: take, hpLeft: w.hp });
+    if (w.hp <= 0) {
+      t.wards.shift();
+      broken.push(w);
+      emit(st, { type: 'wardBroken', player: targetKey, wardUid: w.uid, sourceCardId: w.id });
+      if (w.id) t.discard.push({ uid: w.uid, id: w.id });
+    }
+  }
+  syncBlock(t);
+  return { absorbed: amount - remaining, broken };
+}
+function clearWards(st, who, reason) {
+  const p = P(st, who);
+  if (!p.wards.length) { p.block = 0; return; }
+  const gone = p.wards.splice(0);
+  for (const w of gone) if (w.id) p.discard.push({ uid: w.uid, id: w.id });
+  p.block = 0;
+  emit(st, { type: 'wardsCleared', player: who, reason, count: gone.length });
+}
 
 export function drawCards(st, who, n) {
   const p = P(st, who);
@@ -115,7 +167,7 @@ export function checkWin(st) {
   return st.phase === 'ended';
 }
 
-// ---------- damage / block / statuses ----------
+// ---------- damage / statuses ----------
 function applyStatus(st, target, kind, n) {
   const t = P(st, target);
   if ((kind === 'burn' || kind === 'weak' || kind === 'vulnerable') && t.wardStatus) {
@@ -123,6 +175,12 @@ function applyStatus(st, target, kind, n) {
   }
   t[kind] = (t[kind] || 0) + n;
   log(st, `${target} gains ${n} ${kind}.`);
+  emit(st, { type: 'status', player: target, kind, amount: n });
+}
+function applyHpDamage(st, targetKey, hpDmg) {
+  const t = P(st, targetKey);
+  t.hp -= hpDmg;
+  if (hpDmg > 0) t.justHit = true;
 }
 function dealDamage(st, attacker, target, amount, opts = {}) {
   const t = P(st, target); const a = attacker ? P(st, attacker) : null;
@@ -132,22 +190,42 @@ function dealDamage(st, attacker, target, amount, opts = {}) {
     if (t.vulnerable > 0) dmg = Math.floor(dmg * 1.5);
     dmg += fieldAttackBonus(st);
   }
-  const blocked = Math.min(t.block, dmg);
-  t.block -= blocked; const hpDmg = dmg - blocked;
-  t.hp -= hpDmg;
-  if (hpDmg > 0) t.justHit = true;
-  log(st, `${target} takes ${dmg} damage${blocked ? ` (${blocked} blocked)` : ''}.`);
+  const { absorbed } = damageWards(st, target, Math.min(dmg, t.block));
+  const hpDmg = dmg - absorbed;
+  applyHpDamage(st, target, hpDmg);
+  log(st, `${target} takes ${dmg} damage${absorbed ? ` (${absorbed} blocked)` : ''}.`);
+  emit(st, { type: 'damage', attacker, target, amount: dmg, absorbed, hpDmg });
   if (attacker && !opts.noMirror && t.mirror > 0 && amount > 0) {
     const mir = t.mirror; t.mirror = 0;
     log(st, `${target} reflects ${mir} damage.`);
-    const ap = P(st, attacker); const mb = Math.min(ap.block, mir); ap.block -= mb; ap.hp -= (mir - mb);
-    if (mir - mb > 0) ap.justHit = true;
+    const ap = P(st, attacker);
+    const r2 = damageWards(st, attacker, Math.min(mir, ap.block));
+    applyHpDamage(st, attacker, mir - r2.absorbed);
+    emit(st, { type: 'damage', attacker: target, target: attacker, amount: mir, absorbed: r2.absorbed, hpDmg: mir - r2.absorbed, reflected: true });
   }
-  return { dmg, blocked, hpDmg };
+  return { dmg, blocked: absorbed, hpDmg };
+}
+function dealDamageLight(st, attacker, target, amount) {
+  const t = P(st, target); const a = P(st, attacker);
+  let dmg = amount;
+  if (a.weak > 0) dmg = Math.floor(dmg * 0.75);
+  if (t.vulnerable > 0) dmg = Math.floor(dmg * 1.5);
+  const { absorbed } = damageWards(st, target, Math.min(dmg, t.block));
+  const hpDmg = dmg - absorbed;
+  applyHpDamage(st, target, hpDmg);
+  log(st, `${target} takes ${dmg} trap damage${absorbed ? ` (${absorbed} blocked)` : ''}.`);
+  emit(st, { type: 'damage', attacker, target, amount: dmg, absorbed, hpDmg, trap: true });
+  return { dmg, blocked: absorbed, hpDmg };
 }
 function heal(st, who, n) {
   const p = P(st, who); const real = Math.min(n, p.maxHp - p.hp); p.hp += real;
-  if (real) log(st, `${who} heals ${real}.`);
+  if (real) { log(st, `${who} heals ${real}.`); emit(st, { type: 'heal', player: who, amount: real }); }
+}
+function selfHarm(st, who, n, label) {
+  const p = P(st, who);
+  p.hp -= n;
+  log(st, `${who} loses ${n} HP.`);
+  emit(st, { type: 'damage', attacker: null, target: who, amount: n, absorbed: 0, hpDmg: n, self: true, label: label || null });
 }
 
 // ---------- turn lifecycle ----------
@@ -155,13 +233,17 @@ export function beginTurn(st, who, first = false) {
   const p = P(st, who);
   st.turnCount++;
   if (p.burn > 0) {
-    p.hp -= p.burn; log(st, `${who} burns for ${p.burn}.`);
+    const b = p.burn;
+    p.hp -= b;
+    log(st, `${who} burns for ${b}.`);
+    emit(st, { type: 'burnTick', player: who, amount: b });
     p.burn = Math.max(0, p.burn - 1);
     checkWin(st); if (st.phase === 'ended') return;
   }
   if (p.weak > 0) p.weak--;
   if (p.vulnerable > 0) p.vulnerable--;
-  p.block = 0;
+  const hadWards = p.wards.length > 0;
+  clearWards(st, who, 'expire');
   p.energyMax = 3;
   let energy = 3 - p.debt; p.debt = 0;
   energy += p.stored; p.stored = 0;
@@ -173,19 +255,28 @@ export function beginTurn(st, who, first = false) {
   drawCards(st, who, 5);
   if (st.field) {
     st.fieldTurnsLeft--;
-    if (st.fieldTurnsLeft <= 0) { log(st, `Field ${st.field.name} fades.`); st.field = null; st.fieldOwner = null; }
+    if (st.fieldTurnsLeft <= 0) {
+      log(st, `Field ${st.field.name} fades.`);
+      emit(st, { type: 'fieldExpired', fieldId: st.field.id, owner: st.fieldOwner });
+      if (st.fieldCardInst) P(st, st.fieldOwner).discard.push(st.fieldCardInst);
+      st.field = null; st.fieldOwner = null; st.fieldCardInst = null;
+    }
   }
   if (p.trap && p.trapArmedTurn !== null && st.turnCount > p.trapArmedTurn + 2) {
-    p.block += 8; log(st, `${who}\u2019s trap survived: +8 Block. Trap used.`);
+    addBlock(st, who, 8, p.trap.id);
+    log(st, `${who}\u2019s trap survived: +8 Block. Trap used.`);
     p.discard.push(p.trap); p.trap = null; p.trapArmedTurn = null;
   }
   if (st.round >= 11) {
     const dmg = st.round - 10;
-    p.hp -= dmg; log(st, `Collapse: ${who} loses ${dmg} HP.`);
+    selfHarm(st, who, dmg, 'Collapse');
+    log(st, `Collapse: ${who} loses ${dmg} HP.`);
     checkWin(st); if (st.phase === 'ended') return;
   }
+  if (hadWards) emit(st, { type: 'wardsExpired', player: who });
   log(st, `Turn: ${who} (round ${st.round}). Energy ${p.energy}.`);
   st.turn = who;
+  emit(st, { type: 'turnStart', player: who, round: st.round, energy: p.energy });
 }
 
 export function endTurn(st, who) {
@@ -238,6 +329,7 @@ export function playCard(st, who, cardUid) {
     p.trap = { uid: inst.uid, id: inst.id };
     p.trapArmedTurn = st.turnCount;
     log(st, `${who} set a face-down trap.`);
+    emit(st, { type: 'trapSet', player: who, cardId: def.id, cardUid: inst.uid });
     registerPlay(st, who, def);
     checkWin(st);
     return { ok: true };
@@ -248,15 +340,15 @@ export function playCard(st, who, cardUid) {
   let resonance = false;
   if (isSecond) { resonance = true; p.resonanceUsed[typeKey] = true; }
   log(st, `${who} plays ${def.name}${resonance ? ' (Resonance!)' : ''}.`);
+  emit(st, { type: 'cardPlayed', player: who, cardId: def.id, cardUid: inst.uid, resonance, cardType: def.type });
   registerPlay(st, who, def);
 
   const ctx = { attacker: who, defender: foe, resonance, def, inst, brokeBlock: false, blockAtStart: e.block, buffConsumed: false };
   applyEffects(st, who, def, ctx);
 
   if (resonance) {
-    if (typeKey === 'defense') { p.block += 4; log(st, 'Resonance: +4 Block.'); }
+    if (typeKey === 'defense') { addBlock(st, who, 4, def.id); log(st, 'Resonance: +4 Block.'); }
     else if (typeKey === 'special') { drawCards(st, who, 1); log(st, 'Resonance: draw 1.'); }
-    // attack resonance handled inside damage
   }
 
   if (def.type === 'attack' && st.phase !== 'ended') {
@@ -264,12 +356,16 @@ export function playCard(st, who, cardUid) {
     if (ep.trap) resolveTrapTrigger(st, foe, who);
   }
 
-  if (def.consumed) p.consumed.push(inst);
+  // Field cards live on the field instead of the discard pile.
+  const playedField = (def.effects || []).some(fx => fx.k === 'field');
+  if (playedField && st.field && st.fieldOwner === who) {
+    st.fieldCardInst = inst;
+  } else if (def.consumed) p.consumed.push(inst);
   else if (def.echo) p.echoQueue.push(inst);
   else p.discard.push(inst);
 
   if (st.field && st.field.id === 'ember-veil' && st.fieldOwner === who && p.burn > 0 && p.hand.length > 0 && !st.prompt) {
-    st.prompt = { kind: 'cleanse', player: who };
+    st.prompt = { kind: 'cleanse', player: who, actor: who };
   }
 
   checkWin(st);
@@ -286,20 +382,13 @@ function registerPlay(st, who, def) {
 function resolveTrapTrigger(st, trapOwner, attacker) {
   const tp = P(st, trapOwner);
   if (!tp.trap) return;
+  const trapInst = tp.trap;
   log(st, `${trapOwner}\u2019s trap triggers!`);
-  tp.discard.push(tp.trap); tp.trap = null; tp.trapArmedTurn = null;
+  emit(st, { type: 'trapTriggered', player: trapOwner, cardId: trapInst.id, cardUid: trapInst.uid, attacker });
+  tp.discard.push(trapInst); tp.trap = null; tp.trapArmedTurn = null;
   dealDamageLight(st, trapOwner, attacker, 4);
-  tp.block += 5; log(st, `${trapOwner} gains 5 Block from trap.`);
-}
-function dealDamageLight(st, attacker, target, amount) {
-  const t = P(st, target); const a = P(st, attacker);
-  let dmg = amount;
-  if (a.weak > 0) dmg = Math.floor(dmg * 0.75);
-  if (t.vulnerable > 0) dmg = Math.floor(dmg * 1.5);
-  const blocked = Math.min(t.block, dmg); t.block -= blocked; const hp = dmg - blocked; t.hp -= hp;
-  if (hp > 0) t.justHit = true;
-  log(st, `${target} takes ${dmg} trap damage${blocked ? ` (${blocked} blocked)` : ''}.`);
-  return { dmg, blocked, hpDmg: hp };
+  addBlock(st, trapOwner, 5, trapInst.id);
+  log(st, `${trapOwner} gains 5 Block from trap.`);
 }
 
 function applyEffects(st, who, def, ctx) {
@@ -328,22 +417,22 @@ function applyEffects(st, who, def, ctx) {
       case 'burn': applyStatus(st, foe, 'burn', fx.n); break;
       case 'weak': applyStatus(st, foe, 'weak', fx.n); break;
       case 'vulnerable': applyStatus(st, foe, 'vulnerable', fx.n); break;
-      case 'block': p.block += fx.n; break;
-      case 'blockIfHit': if (p.hitLastTurn) { p.block += fx.n; log(st, `${who} was hit last turn: +${fx.n} Block.`); } break;
+      case 'block': addBlock(st, who, fx.n, def.id); break;
+      case 'blockIfHit': if (p.hitLastTurn) { addBlock(st, who, fx.n, def.id); log(st, `${who} was hit last turn: +${fx.n} Block.`); } break;
       case 'heal': heal(st, who, fx.n); break;
-      case 'selfDamage': p.hp -= fx.n; log(st, `${who} loses ${fx.n} HP.`); break;
+      case 'selfDamage': selfHarm(st, who, fx.n); break;
       case 'draw': drawCards(st, who, fx.n); break;
-      case 'drawDiscard': drawCards(st, who, fx.draw); st.prompt = { kind: 'discardOne', player: who, count: fx.discard }; break;
+      case 'drawDiscard': drawCards(st, who, fx.draw); st.prompt = { kind: 'discardOne', player: who, actor: who, count: fx.discard }; break;
       case 'borrow': {
-        if (fx.loseHp) p.hp -= fx.loseHp;
+        if (fx.loseHp) selfHarm(st, who, fx.loseHp);
         if (fx.gainEnergy) p.energy += fx.gainEnergy;
-        if (fx.debt) p.debt += fx.debt;
+        if (fx.debt) { p.debt += fx.debt; emit(st, { type: 'debt', player: who, amount: fx.debt }); }
         log(st, `${who} borrows energy${fx.debt ? `, +${fx.debt} Debt` : ''}.`);
         if (fx.draw) drawCards(st, who, fx.draw);
         break;
       }
       case 'stored': p.stored += fx.n; break;
-      case 'debtEnemy': e.debt += fx.n; log(st, `${foe} gains ${fx.n} Debt.`); break;
+      case 'debtEnemy': e.debt += fx.n; log(st, `${foe} gains ${fx.n} Debt.`); emit(st, { type: 'debt', player: foe, amount: fx.n }); break;
       case 'buffNextAttack': p.buffNextAttack += fx.n; break;
       case 'mirror': p.mirror += fx.n; break;
       case 'wardStatus': p.wardStatus = true; break;
@@ -354,21 +443,31 @@ function applyEffects(st, who, def, ctx) {
       }
       case 'burnToBlock': {
         const stacks = Math.min(p.burn, fx.stacks); p.burn -= stacks;
-        if (stacks > 0) { p.block += fx.block * stacks; log(st, `${who} converts ${stacks} Burn into ${fx.block * stacks} Block.`); }
+        if (stacks > 0) { addBlock(st, who, fx.block * stacks, def.id); log(st, `${who} converts ${stacks} Burn into ${fx.block * stacks} Block.`); }
         else log(st, `${who} has no Burn to convert.`);
         break;
       }
-      case 'stripBlock': { const r = Math.min(e.block, fx.n); e.block -= r; log(st, `Stripped ${r} Block.`); break; }
+      case 'stripBlock': {
+        const before = e.block;
+        const { absorbed } = damageWards(st, foe, Math.min(e.block, fx.n));
+        log(st, `Stripped ${absorbed} Block.`);
+        if (absorbed > 0) emit(st, { type: 'blockStripped', player: foe, amount: absorbed });
+        break;
+      }
       case 'enemyDiscardRandom': { const c = randomDiscard(st, foe); if (c) log(st, `${foe} discards ${CARD_BY_ID[c.id].name} randomly.`); break; }
-      case 'copyEnemyBlock': { p.block += e.block; log(st, `${who} copies ${e.block} Block.`); break; }
-      case 'removeAllBlock': { p.block = 0; e.block = 0; log(st, 'All Block removed.'); break; }
+      case 'copyEnemyBlock': { if (e.block > 0) addBlock(st, who, e.block, def.id); log(st, `${who} copies ${e.block} Block.`); break; }
+      case 'removeAllBlock': { clearWards(st, who, 'purge'); clearWards(st, foe, 'purge'); log(st, 'All Block removed.'); break; }
       case 'field': {
-        st.field = FIELDS[fx.id]; st.fieldTurnsLeft = fx.turns; st.fieldOwner = who;
+        if (st.fieldCardInst && st.fieldOwner && st.fieldOwner !== who) {
+          P(st, st.fieldOwner).discard.push(st.fieldCardInst);
+        }
+        st.field = FIELDS[fx.id]; st.fieldTurnsLeft = fx.turns; st.fieldOwner = who; st.fieldCardInst = null;
         log(st, `Field active: ${st.field.name} (${fx.turns} turns).`);
+        emit(st, { type: 'fieldPlayed', player: who, fieldId: fx.id, cardId: def.id, cardUid: ctx.inst.uid });
         break;
       }
       case 'retrieve': {
-        if (p.discard.length) st.prompt = { kind: 'retrieve', player: who, cards: p.discard.map(c => ({ uid: c.uid, id: c.id })) };
+        if (p.discard.length) st.prompt = { kind: 'retrieve', player: who, actor: who, cards: p.discard.map(c => ({ uid: c.uid, id: c.id })) };
         else log(st, 'Discard is empty.');
         break;
       }
@@ -389,7 +488,7 @@ function applyEffects(st, who, def, ctx) {
           const ld = CARD_BY_ID[lastId];
           for (const ex of ld.effects || []) {
             if (ex.k === 'damage') dealDamage(st, who, foe, ex.n);
-            if (ex.k === 'block') p.block += ex.n;
+            if (ex.k === 'block') addBlock(st, who, ex.n, ld.id);
             if (ex.k === 'burn') applyStatus(st, foe, 'burn', ex.n);
             if (ex.k === 'weak') applyStatus(st, foe, 'weak', ex.n);
             if (ex.k === 'vulnerable') applyStatus(st, foe, 'vulnerable', ex.n);
@@ -406,13 +505,13 @@ function applyEffects(st, who, def, ctx) {
       }
       case 'clearDebt': p.debt = 0; break;
       case 'enemyChoice': {
-        st.prompt = { kind: 'choice', player: foe, byPlayer: who, options: fx.options };
+        st.prompt = { kind: 'choice', player: foe, actor: foe, byPlayer: who, options: fx.options };
         break;
       }
       case 'discoverEnemyDiscard': {
         const pool = shuffle([...e.discard], Math.random).slice(0, 3);
         if (!pool.length) log(st, 'Enemy discard is empty.');
-        else st.prompt = { kind: 'discover', player: who, cards: pool.map(c => ({ uid: c.uid, id: c.id })) };
+        else st.prompt = { kind: 'discover', player: who, actor: who, cards: pool.map(c => ({ uid: c.uid, id: c.id })) };
         break;
       }
       case 'giveJunk': {
@@ -421,7 +520,7 @@ function applyEffects(st, who, def, ctx) {
       }
       case 'hardReset': {
         for (const k of ['A', 'B']) {
-          const q = P(st, k); q.block = 0; q.burn = 0; q.weak = 0; q.vulnerable = 0; q.mirror = 0; q.wardStatus = false;
+          const q = P(st, k); clearWards(st, k, 'reset'); q.burn = 0; q.weak = 0; q.vulnerable = 0; q.mirror = 0; q.wardStatus = false;
           while (q.hand.length) q.discard.push(q.hand.pop());
           drawCards(st, k, 5);
         }
@@ -450,17 +549,18 @@ function findLastAttackId(st, who) {
 // ---------- prompts ----------
 export function resolvePrompt(st, action) {
   const pr = st.prompt; if (!pr) return { ok: false, reason: 'No prompt' };
+  const actor = pr.actor ?? pr.player;
   if (action.type === 'choose') {
-    if (pr.kind !== 'choice' || action.player !== pr.player) return { ok: false, reason: 'Not your choice' };
+    if (pr.kind !== 'choice' || action.player !== actor) return { ok: false, reason: 'Not your choice' };
     const opt = pr.options[action.option];
     if (!opt) return { ok: false, reason: 'Bad option' };
     const me = P(st, pr.player);
     if (opt.fx === 'discardRandom') { const c = randomDiscard(st, pr.player); if (c) log(st, `${CARD_BY_ID[c.id].name} discarded by choice.`); }
-    if (opt.fx === 'debt') { me.debt += opt.n; log(st, `${pr.player} gains ${opt.n} Debt.`); }
+    if (opt.fx === 'debt') { me.debt += opt.n; log(st, `${pr.player} gains ${opt.n} Debt.`); emit(st, { type: 'debt', player: pr.player, amount: opt.n }); }
     st.prompt = null; checkWin(st); return { ok: true };
   }
   if (action.type === 'discardOne') {
-    if (!['discardOne', 'cleanse'].includes(pr.kind) || action.player !== pr.player) return { ok: false, reason: 'Bad discard' };
+    if (!['discardOne', 'cleanse'].includes(pr.kind) || action.player !== actor) return { ok: false, reason: 'Bad discard' };
     const c = discardCard(st, pr.player, action.cardUid);
     if (!c) return { ok: false, reason: 'Card not in hand' };
     if (pr.kind === 'cleanse') {
@@ -474,11 +574,14 @@ export function resolvePrompt(st, action) {
     checkWin(st); return { ok: true };
   }
   if (action.type === 'skipPrompt') {
-    if (pr.kind !== 'cleanse' || action.player !== pr.player) return { ok: false, reason: 'Cannot skip' };
+    if (pr.kind !== 'cleanse' || action.player !== actor) return { ok: false, reason: 'Cannot skip' };
     st.prompt = null; return { ok: true };
   }
+  if (actor === pr.player && (pr.kind === 'discover' || pr.kind === 'retrieve')) {
+    // self prompts: discover/retrieve handled below with actor check
+  }
   if (action.type === 'discover') {
-    if (pr.kind !== 'discover' || action.player !== pr.player) return { ok: false, reason: 'Not your discover' };
+    if (pr.kind !== 'discover' || action.player !== actor) return { ok: false, reason: 'Not your discover' };
     const src = E(st, pr.player);
     const i = src.discard.findIndex(c => c.uid === action.cardUid);
     if (i < 0) return { ok: false, reason: 'Card not available' };
@@ -488,7 +591,7 @@ export function resolvePrompt(st, action) {
     st.prompt = null; checkWin(st); return { ok: true };
   }
   if (action.type === 'retrieve') {
-    if (pr.kind !== 'retrieve' || action.player !== pr.player) return { ok: false, reason: 'Not your retrieve' };
+    if (pr.kind !== 'retrieve' || action.player !== actor) return { ok: false, reason: 'Not your retrieve' };
     const p = P(st, pr.player);
     const i = p.discard.findIndex(c => c.uid === action.cardUid);
     if (i < 0) return { ok: false, reason: 'Card not in discard' };
@@ -503,6 +606,8 @@ export function resolvePrompt(st, action) {
 export function applyAction(state, action) {
   seedUidsFrom(state);
   const st = clone(state);
+  if (!Array.isArray(st.events)) st.events = [];
+  const evStart = st.events.length;
   let result = { ok: true };
   if (action.type === 'play') {
     result = playCard(st, action.player, action.cardUid);
@@ -519,7 +624,7 @@ export function applyAction(state, action) {
     return { state, events: [], result };
   }
   checkWin(st);
-  return { state: st, events: st.log.slice(state.log.length), result };
+  return { state: st, events: st.events.slice(evStart), result };
 }
 
 export function publicView(state, viewer) {
@@ -531,7 +636,10 @@ export function publicView(state, viewer) {
     if (p.trap) p.trap = { uid: 'trap', id: 'hidden', armed: true };
     p.echoQueue = p.echoQueue.map(() => ({ uid: 'hidden', id: 'hidden' }));
     p.drawPile = p.drawPile.map(() => ({ uid: 'hidden', id: 'hidden' }));
+    // Wards are public table state: keep uid/hp, hide nothing else.
+    // Ward source ids are known (defense cards were played face-up, except trap block).
   }
+  // Discover options come from the enemy discard: visible discard is fine.
   return st;
 }
 
@@ -539,7 +647,8 @@ export function legalActions(state, who) {
   const out = [];
   if (state.phase === 'ended') return out;
   if (state.prompt) {
-    if (state.prompt.player === who) out.push({ type: 'prompt', prompt: state.prompt });
+    const actor = state.prompt.actor ?? state.prompt.player;
+    if (actor === who) out.push({ type: 'prompt', prompt: state.prompt });
     return out;
   }
   if (state.turn !== who) return out;
