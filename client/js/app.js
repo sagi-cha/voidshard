@@ -232,7 +232,7 @@ function startGame() {
   state.game = newGame({ plateA: state.plates.A, plateB: state.plates.B, firstPlayer: first, seed: (Date.now() % 2147483647) });
   state.rematch = { A: false, B: false };
   hideLobby();
-  state.viewingAs = state.mode === 'guest' ? 'B' : 'A';
+  state.viewingAs = state.mode === 'guest' ? 'B' : (state.mode === 'hotseat' ? first : 'A');
   hostSendViews();
   resetTurnTimer(true);
 }
@@ -490,7 +490,10 @@ function doAction(action) {
   if (state.mode === 'hotseat') {
     const r = applyAction(state.game, action);
     if (!r.result.ok) { flashActionError(r.result.reason); render(); return; }
-    state.game = r.state; state.selectedUid = null; render(); resetTurnTimer(true);
+    state.game = r.state; state.selectedUid = null;
+    const g = state.game;
+    state.viewingAs = g.prompt ? g.prompt.player : g.turn;
+    render(); resetTurnTimer(true);
     if (state.game.phase === 'ended') stopTimer();
     return;
   }
@@ -564,6 +567,10 @@ function ensureTimerLoop() {
       const r = applyAction(state.game, { type: 'endTurn', player: cur });
       if (r.result.ok) {
         state.game = r.state; state.selectedUid = null;
+        if (state.mode === 'hotseat') {
+          const gg = state.game;
+          state.viewingAs = gg.prompt ? gg.prompt.player : gg.turn;
+        }
         if (state.mode === 'host') hostSendViews(); else { render(); resetTurnTimer(true); }
       } else {
         state.turnDeadline = Date.now() + 5000;
