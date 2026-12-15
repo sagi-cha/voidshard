@@ -1,0 +1,12 @@
+{
+  "name": "voidshard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Voidshard — 1v1 tarot card duel. Static client for GitHub Pages with PeerJS online rooms. Optional Node relay in server/ is not required.",
+  "scripts": {
+    "test": "node test/engine.test.mjs",
+    "serve": "python3 -m http.server 8731 --directory client",
+    "server": "node server/server.mjs"
+  }
+}
